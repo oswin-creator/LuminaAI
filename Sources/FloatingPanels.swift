@@ -519,6 +519,10 @@ final class KeyableFloatingPanel: NSPanel {
                 performDrag(with: event)
                 return
             }
+            // Ensure clicking body of any reply popup makes it key so drag-selection works immediately on first drag
+            if !isKeyWindow {
+                makeKey()
+            }
         }
         super.sendEvent(event)
     }

@@ -75,16 +75,53 @@ final class TextSelectionMonitor {
             let shouldCheck = (dragDist > 8) || (event.clickCount >= 2)
             guard shouldCheck, Date().timeIntervalSince(lastTriggerTime) > 0.25 else { return }
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
-                self?.readSelectedTextViaClipboardFallback { [weak self] copied in
-                    guard let self = self,
-                          let text = copied?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !text.isEmpty else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self, weak win] in
+                guard let self = self, let targetWin = win else { return }
+                if let text = self.extractSelectedTextInOwnWindow(targetWin)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !text.isEmpty {
                     self.lastTriggerTime = Date()
                     self.onTextSelected?(text, mouseLoc)
                 }
             }
         }
+    }
+
+    /// Reads selected text directly from our own LuminaReplyPanel responder chain (works even when LuminaAI is NOT the active app!)
+    private func extractSelectedTextInOwnWindow(_ window: NSWindow) -> String? {
+        // 1. Direct NSTextView read (0ms, zero pasteboard touch)
+        if let tv = window.firstResponder as? NSTextView {
+            let range = tv.selectedRange()
+            if range.length > 0 {
+                return (tv.string as NSString).substring(with: range)
+            }
+        }
+
+        // 2. In-process responder copy: routes directly to SwiftUI's selectable Text responder inside this window
+        ClipboardHistoryStore.shared.suppressTemporarily(for: 0.5)
+        let pb = NSPasteboard.general
+        let beforeCount = pb.changeCount
+        let prevString = pb.string(forType: .string)
+
+        var handled = false
+        if let responder = window.firstResponder {
+            handled = responder.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        }
+        if !handled {
+            handled = NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+        }
+
+        let afterCount = pb.changeCount
+        guard afterCount != beforeCount else {
+            ClipboardHistoryStore.shared.syncChangeCount()
+            return nil
+        }
+        let copied = pb.string(forType: .string)
+        if let prev = prevString {
+            pb.clearContents()
+            pb.setString(prev, forType: .string)
+        }
+        ClipboardHistoryStore.shared.syncChangeCount()
+        return copied
     }
 
     private func handleGlobalMouseEvent(_ event: NSEvent) {
