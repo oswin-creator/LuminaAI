@@ -1346,13 +1346,13 @@ struct MainDashboardView: View {
                     Text("朗读语音设置（云端 TTS / 系统离线）")
                         .font(.system(size: 16, weight: .semibold, design: .serif))
                         .foregroundColor(LuminaTheme.textPrimary)
-                    Text("用于划词胶囊「朗读」及回复浮窗右上角「朗读」按钮，支持阿里云 Qwen TTS、硅基流动、OpenAI 及本机离线语音。")
+                    Text("用于划词胶囊「朗读」及独立朗读状态悬浮胶囊，支持阿里云 Qwen TTS、硅基流动、OpenAI 及本机离线语音。")
                         .font(.system(size: 11.5))
                         .foregroundColor(LuminaTheme.textSecondary)
                 }
                 Spacer()
                 Button(action: {
-                    tts.toggleSpeak("你好，我是 LuminaAI 语音朗读助手。Hello, welcome to LuminaAI.")
+                    tts.togglePreviewSpeak("你好，我是 LuminaAI 语音朗读助手。Hello, welcome to LuminaAI.")
                 }) {
                     HStack(spacing: 5) {
                         if tts.isLoading {

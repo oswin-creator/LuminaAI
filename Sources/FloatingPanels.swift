@@ -223,10 +223,6 @@ final class ReplyPanelViewModel: ObservableObject {
             self?.copiedToastVisible = false
         }
     }
-
-    var latestAssistantText: String {
-        messages.last(where: { $0.role == "assistant" && !$0.text.isEmpty })?.text ?? ""
-    }
 }
 
 // MARK: - Floating Panel Controller
@@ -264,7 +260,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             }
 
             if item == .speak {
-                TTSManager.shared.speak(text)
+                TTSManager.shared.speak(text, near: mousePoint, showFloatingCapsule: true)
                 return
             }
 
@@ -413,7 +409,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
         let rootView = ReplyFloatingView(
             vm: vm,
-            tts: TTSManager.shared,
             onTogglePin: { [weak panel] pinned in
                 panel?.level = pinned ? .statusBar : .floating
             },
@@ -450,11 +445,11 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             self?.handleGlobalOutsideClick()
         }
 
-        // Local clicks in other LuminaAI windows (ignoring reply panels themselves & the selection capsule)
+        // Local clicks in other LuminaAI windows (ignoring reply panels, selection capsule, and TTS capsule)
         outsideClickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             if let self = self, let clickedWin = event.window {
                 let winID = clickedWin.identifier?.rawValue ?? ""
-                if winID != "LuminaSelectionCapsule" && winID != "LuminaReplyPanel" && clickedWin.level.rawValue < NSWindow.Level.popUpMenu.rawValue {
+                if winID != "LuminaSelectionCapsule" && winID != "LuminaReplyPanel" && winID != "LuminaTTSCapsule" && clickedWin.level.rawValue < NSWindow.Level.popUpMenu.rawValue {
                     self.dismissUnpinnedSessions(excluding: nil)
                 }
             }
@@ -519,7 +514,7 @@ final class KeyableFloatingPanel: NSPanel {
         // Use native performDrag(with:) when dragging inside the top header bar (excluding right action buttons)
         if event.type == .leftMouseDown {
             let pt = event.locationInWindow
-            let headerRect = NSRect(x: 10, y: frame.height - 48, width: max(40, frame.width - 335), height: 40)
+            let headerRect = NSRect(x: 10, y: frame.height - 48, width: max(40, frame.width - 260), height: 40)
             if headerRect.contains(pt) {
                 performDrag(with: event)
                 return
@@ -583,7 +578,6 @@ struct SelectionCapsuleView: View {
 
 struct ReplyFloatingView: View {
     @ObservedObject var vm: ReplyPanelViewModel
-    @ObservedObject var tts: TTSManager
     let onTogglePin: (Bool) -> Void
     let onOpenSettings: () -> Void
     let onClose: () -> Void
@@ -637,27 +631,6 @@ struct ReplyFloatingView: View {
                         .buttonStyle(.plain)
                         .disabled(vm.isStreaming)
                         .help("单次使用多模态大模型重新提取图中文字")
-                    }
-
-                    if !vm.latestAssistantText.isEmpty {
-                        Button(action: { tts.toggleSpeak(vm.latestAssistantText) }) {
-                            HStack(spacing: 4) {
-                                if tts.isLoading {
-                                    ProgressView().scaleEffect(0.5).frame(width: 11, height: 11)
-                                } else {
-                                    Image(systemName: tts.isSpeaking ? "stop.fill" : "speaker.wave.2")
-                                        .font(.system(size: 11))
-                                }
-                                Text(tts.isSpeaking ? "停止" : "朗读")
-                                    .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .foregroundColor(tts.isSpeaking ? Color(red: 0.85, green: 0.33, blue: 0.31) : Color(red: 0.15, green: 0.16, blue: 0.18))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(Color.black.opacity(0.05)))
-                        }
-                        .buttonStyle(.plain)
-                        .help(tts.isSpeaking ? "停止朗读" : "朗读当前回复内容")
                     }
 
                     Button(action: { vm.copyLatestReply() }) {
