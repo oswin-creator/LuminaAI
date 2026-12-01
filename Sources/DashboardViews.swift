@@ -1386,6 +1386,27 @@ struct MainDashboardView: View {
 
                 Divider().opacity(0.25)
 
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("截图清晰度档位")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(settings.screenshotQuality.detailDescription)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(LuminaTheme.textSecondary)
+                    }
+                    Spacer()
+                    Picker("", selection: $settings.screenshotQuality) {
+                        ForEach(ScreenshotQuality.allCases) { q in
+                            Text(q.rawValue).tag(q)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+
+                Divider().opacity(0.25)
+
                 Toggle("提取文字（OCR）时优先使用 macOS 本机 Vision 离线高精度识别（速度更快且零费用，未识别到文字时自动回退到多模态 AI）", isOn: $settings.useNativeVisionOCRFirst)
                     .font(.system(size: 13))
 

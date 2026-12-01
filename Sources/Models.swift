@@ -93,6 +93,24 @@ enum FeatureKind: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+// MARK: - Screenshot Quality
+
+enum ScreenshotQuality: String, CaseIterable, Codable, Identifiable {
+    case original = "原图无损"
+    case high = "高清"
+    case standard = "轻快省流"
+
+    var id: String { rawValue }
+
+    var detailDescription: String {
+        switch self {
+        case .original: return "100% Retina 原生像素无损 PNG（最清晰）"
+        case .high: return "原生分辨率 JPEG 92%（清晰且体积适中）"
+        case .standard: return "长边限 1600px JPEG 75%（上传更快更省流）"
+        }
+    }
+}
+
 // MARK: - Clipboard History Models
 
 enum ClipboardPasteMode: String, CaseIterable, Codable, Identifiable {
@@ -600,6 +618,9 @@ final class SettingsStore: ObservableObject {
     @Published var useNativeVisionOCRFirst: Bool {
         didSet { save() }
     }
+    @Published var screenshotQuality: ScreenshotQuality {
+        didSet { save() }
+    }
     @Published var screenshotHotkey: HotkeyConfig {
         didSet {
             save()
@@ -682,6 +703,7 @@ final class SettingsStore: ObservableObject {
         var enableTextSelectionPopup: Bool
         var useClipboardFallbackForSelection: Bool
         var useNativeVisionOCRFirst: Bool
+        var screenshotQuality: ScreenshotQuality?
         var screenshotHotkey: HotkeyConfig
         var enableRadialMenu: Bool?
         var radialHotkey: HotkeyConfig?
@@ -718,6 +740,7 @@ final class SettingsStore: ObservableObject {
             self.enableTextSelectionPopup = decoded.enableTextSelectionPopup
             self.useClipboardFallbackForSelection = decoded.useClipboardFallbackForSelection
             self.useNativeVisionOCRFirst = decoded.useNativeVisionOCRFirst
+            self.screenshotQuality = decoded.screenshotQuality ?? .original
             self.screenshotHotkey = decoded.screenshotHotkey
             self.enableRadialMenu = decoded.enableRadialMenu ?? true
             self.radialHotkey = decoded.radialHotkey ?? .defaultRadialMenu
@@ -746,6 +769,7 @@ final class SettingsStore: ObservableObject {
             self.enableTextSelectionPopup = true
             self.useClipboardFallbackForSelection = true
             self.useNativeVisionOCRFirst = true
+            self.screenshotQuality = .original
             self.screenshotHotkey = .defaultScreenshot
             self.enableRadialMenu = true
             self.radialHotkey = .defaultRadialMenu
@@ -1012,6 +1036,7 @@ final class SettingsStore: ObservableObject {
             enableTextSelectionPopup: enableTextSelectionPopup,
             useClipboardFallbackForSelection: useClipboardFallbackForSelection,
             useNativeVisionOCRFirst: useNativeVisionOCRFirst,
+            screenshotQuality: screenshotQuality,
             screenshotHotkey: screenshotHotkey,
             enableRadialMenu: enableRadialMenu,
             radialHotkey: radialHotkey,

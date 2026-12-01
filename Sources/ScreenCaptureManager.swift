@@ -81,6 +81,7 @@ final class ScreenCaptureManager {
         let config = SCStreamConfiguration()
         config.width = Int(frame.width * scale)
         config.height = Int(frame.height * scale)
+        config.captureResolution = .best
         config.showsCursor = false
         config.scalesToFit = false
 
@@ -203,8 +204,8 @@ final class ScreenCaptureManager {
             return
         }
 
-        let nsImage = NSImage(cgImage: croppedCG, size: localRect.size)
-        let jpegData = jpegDataFromCGImage(croppedCG, quality: 0.85)
+        let quality = SettingsStore.shared.screenshotQuality
+        let encodedImageData = encodeImage(croppedCG, quality: quality)
         let anchorPoint = NSPoint(
             x: screen.frame.origin.x + localRect.midX,
             y: screen.frame.origin.y + localRect.midY
@@ -216,9 +217,19 @@ final class ScreenCaptureManager {
         case .copy:
             let pb = NSPasteboard.general
             pb.clearContents()
-            pb.writeObjects([nsImage])
-            ToastHUD.shared.show("已复制截图到剪贴板")
-            AppLogger.shared.info("Copied screenshot (\(Int(localRect.width))x\(Int(localRect.height)))")
+            if let pngData = encodeImage(croppedCG, quality: quality == .original ? .original : quality) {
+                if quality == .original {
+                    // Write true lossless native-Retina PNG directly so target apps preserve 100% HiDPI sharpness
+                    pb.setData(pngData, forType: .png)
+                } else if let img = NSImage(data: pngData),
+                          let tiff = img.tiffRepresentation,
+                          let rep = NSBitmapImageRep(data: tiff),
+                          let outPNG = rep.representation(using: .png, properties: [:]) {
+                    pb.setData(outPNG, forType: .png)
+                }
+            }
+            ToastHUD.shared.show("已复制截图到剪贴板（\(quality.rawValue)）")
+            AppLogger.shared.info("Copied screenshot (\(croppedCG.width)x\(croppedCG.height)px, \(quality.rawValue))")
 
         case .ocr:
             if SettingsStore.shared.useNativeVisionOCRFirst {
@@ -226,7 +237,7 @@ final class ScreenCaptureManager {
                     DispatchQueue.main.async {
                         if recognizedText.isEmpty {
                             ToastHUD.shared.show("未识别到文字，尝试使用多模态 AI 识别")
-                            if let data = jpegData {
+                            if let data = encodedImageData {
                                 FloatingPanelController.shared.showReplyPanel(
                                     feature: .screenshotOCR,
                                     selectedText: nil,
@@ -239,13 +250,13 @@ final class ScreenCaptureManager {
                         } else {
                             FloatingPanelController.shared.showOCRResultPanel(
                                 extractedText: recognizedText,
-                                imageData: jpegData,
+                                imageData: encodedImageData,
                                 near: anchorPoint
                             )
                         }
                     }
                 }
-            } else if let data = jpegData {
+            } else if let data = encodedImageData {
                 FloatingPanelController.shared.showReplyPanel(
                     feature: .screenshotOCR,
                     selectedText: nil,
@@ -257,7 +268,7 @@ final class ScreenCaptureManager {
             }
 
         case .translate:
-            guard let data = jpegData else { return }
+            guard let data = encodedImageData else { return }
             FloatingPanelController.shared.showReplyPanel(
                 feature: .screenshotTranslate,
                 selectedText: nil,
@@ -268,7 +279,7 @@ final class ScreenCaptureManager {
             )
 
         case .ask:
-            guard let data = jpegData else { return }
+            guard let data = encodedImageData else { return }
             FloatingPanelController.shared.showReplyPanel(
                 feature: .screenshotAsk,
                 selectedText: nil,
@@ -294,9 +305,37 @@ final class ScreenCaptureManager {
         return image.cropping(to: cgRect)
     }
 
-    private func jpegDataFromCGImage(_ cgImage: CGImage, quality: CGFloat) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+    private func encodeImage(_ cgImage: CGImage, quality: ScreenshotQuality) -> Data? {
+        switch quality {
+        case .original:
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            return rep.representation(using: .png, properties: [:])
+        case .high:
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.92])
+        case .standard:
+            let targetImage = downscaleIfNeeded(cgImage, maxLongEdge: 1600)
+            let rep = NSBitmapImageRep(cgImage: targetImage)
+            return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.75])
+        }
+    }
+
+    private func downscaleIfNeeded(_ cgImage: CGImage, maxLongEdge: CGFloat) -> CGImage {
+        let w = CGFloat(cgImage.width)
+        let h = CGFloat(cgImage.height)
+        let longEdge = max(w, h)
+        guard longEdge > maxLongEdge else { return cgImage }
+        let ratio = maxLongEdge / longEdge
+        let newW = max(1, Int(w * ratio))
+        let newH = max(1, Int(h * ratio))
+        let cs = cgImage.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil, width: newW, height: newH, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return cgImage }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: newW, height: newH))
+        return ctx.makeImage() ?? cgImage
     }
 
     private func performVisionOCR(on cgImage: CGImage, completion: @escaping (String) -> Void) {

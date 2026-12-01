@@ -76,9 +76,11 @@ final class AIClient {
                 totalInputChars += msg.text.count
                 if let imgData = msg.imageData {
                     let b64 = imgData.base64EncodedString()
+                    let isPNG = imgData.count >= 4 && imgData[0] == 0x89 && imgData[1] == 0x50
+                    let mime = isPNG ? "image/png" : "image/jpeg"
                     let contentParts: [[String: Any]] = [
                         ["type": "text", "text": msg.text.isEmpty ? "请分析这张图片" : msg.text],
-                        ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(b64)", "detail": "auto"]]
+                        ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(b64)", "detail": "auto"]]
                     ]
                     apiMessages.append(["role": msg.role, "content": contentParts])
                     totalInputChars += 1000 // approximate image token weight
