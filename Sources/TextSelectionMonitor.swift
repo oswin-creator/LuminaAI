@@ -8,6 +8,7 @@ final class TextSelectionMonitor {
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var mouseDownLocation: NSPoint?
+    private var localMouseDownLocation: NSPoint?
     private var lastTriggerTime: Date = .distantPast
 
     var onTextSelected: ((String, NSPoint) -> Void)?
@@ -22,8 +23,9 @@ final class TextSelectionMonitor {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handleGlobalMouseEvent(event)
         }
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
-            self?.handleLocalMouseDown(event)
+        // Listen to local leftMouseDown + leftMouseUp so selecting text INSIDE LuminaReplyPanel can also summon the capsule!
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            self?.handleLocalMouseEvent(event)
             return event
         }
         AppLogger.shared.info("TextSelectionMonitor started (low-power mode)")
@@ -40,10 +42,48 @@ final class TextSelectionMonitor {
         }
     }
 
-    private func handleLocalMouseDown(_ event: NSEvent) {
-        // If user clicks inside our own non-capsule window (like main dashboard), dismiss the capsule
-        if let win = event.window, win.identifier?.rawValue != "LuminaSelectionCapsule" {
+    private func handleLocalMouseEvent(_ event: NSEvent) {
+        guard let win = event.window else { return }
+        let winID = win.identifier?.rawValue ?? ""
+
+        // Clicking inside the capsule itself should never dismiss it
+        if winID == "LuminaSelectionCapsule" { return }
+
+        if event.type == .leftMouseDown {
             onDismissRequested?()
+            if winID == "LuminaReplyPanel" {
+                localMouseDownLocation = NSEvent.mouseLocation
+            } else {
+                localMouseDownLocation = nil
+            }
+            return
+        }
+
+        if event.type == .leftMouseUp && winID == "LuminaReplyPanel" {
+            guard SettingsStore.shared.enableTextSelectionPopup else {
+                localMouseDownLocation = nil
+                return
+            }
+            let mouseLoc = NSEvent.mouseLocation
+            let dragDist: CGFloat
+            if let start = localMouseDownLocation {
+                dragDist = hypot(mouseLoc.x - start.x, mouseLoc.y - start.y)
+            } else {
+                dragDist = 0
+            }
+            localMouseDownLocation = nil
+            let shouldCheck = (dragDist > 8) || (event.clickCount >= 2)
+            guard shouldCheck, Date().timeIntervalSince(lastTriggerTime) > 0.25 else { return }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
+                self?.readSelectedTextViaClipboardFallback { [weak self] copied in
+                    guard let self = self,
+                          let text = copied?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !text.isEmpty else { return }
+                    self.lastTriggerTime = Date()
+                    self.onTextSelected?(text, mouseLoc)
+                }
+            }
         }
     }
 

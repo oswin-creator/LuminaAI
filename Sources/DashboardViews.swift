@@ -229,6 +229,7 @@ struct MainDashboardView: View {
     @ObservedObject var logger: AppLogger
     @ObservedObject var updater: UpdateManager
     @ObservedObject var clipboardStore: ClipboardHistoryStore
+    @ObservedObject var tts: TTSManager
 
     var body: some View {
         ZStack {
@@ -1331,7 +1332,140 @@ struct MainDashboardView: View {
                 }
             }
             .bentoCard()
+
+            // Cloud & System TTS Voice Settings Card
+            ttsSettingsCard
         }
+    }
+
+    private var ttsSettingsCard: some View {
+        let provider = settings.ttsConfig.provider
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("朗读语音设置（云端 TTS / 系统离线）")
+                        .font(.system(size: 16, weight: .semibold, design: .serif))
+                        .foregroundColor(LuminaTheme.textPrimary)
+                    Text("用于划词胶囊「朗读」及回复浮窗右上角「朗读」按钮，支持阿里云 Qwen TTS、硅基流动、OpenAI 及本机离线语音。")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(LuminaTheme.textSecondary)
+                }
+                Spacer()
+                Button(action: {
+                    tts.toggleSpeak("你好，我是 LuminaAI 语音朗读助手。Hello, welcome to LuminaAI.")
+                }) {
+                    HStack(spacing: 5) {
+                        if tts.isLoading {
+                            ProgressView().scaleEffect(0.55).frame(width: 12, height: 12)
+                        } else {
+                            Image(systemName: tts.isSpeaking ? "stop.fill" : "play.fill")
+                                .font(.system(size: 11))
+                        }
+                        Text(tts.isSpeaking ? "停止试听" : "试听当前音色")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(LuminaTheme.activeTileGradient))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Provider Picker
+            labeledField("语音引擎") {
+                Picker("", selection: Binding(
+                    get: { settings.ttsConfig.provider },
+                    set: { newProv in
+                        var cfg = settings.ttsConfig
+                        cfg.provider = newProv
+                        cfg.baseURL = newProv.defaultBaseURL
+                        cfg.modelName = newProv.defaultModel
+                        cfg.voice = newProv.defaultVoice
+                        settings.ttsConfig = cfg
+                    }
+                )) {
+                    ForEach(TTSProviderKind.allCases) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 280, alignment: .leading)
+            }
+
+            if provider != .system {
+                HStack(spacing: 14) {
+                    labeledField("Base URL") {
+                        TextField(provider.defaultBaseURL, text: Binding(
+                            get: { settings.ttsConfig.baseURL },
+                            set: { var c = settings.ttsConfig; c.baseURL = $0; settings.ttsConfig = c }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                    }
+                    labeledField("模型名称") {
+                        TextField(provider.defaultModel, text: Binding(
+                            get: { settings.ttsConfig.modelName },
+                            set: { var c = settings.ttsConfig; c.modelName = $0; settings.ttsConfig = c }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                    }
+                }
+
+                labeledField("API Key") {
+                    SecureField("输入该 TTS 服务商的 API Key", text: Binding(
+                        get: { settings.ttsConfig.apiKey },
+                        set: { var c = settings.ttsConfig; c.apiKey = $0; settings.ttsConfig = c }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            HStack(spacing: 14) {
+                labeledField("预设音色选择") {
+                    Picker("", selection: Binding(
+                        get: { settings.ttsConfig.voice },
+                        set: { var c = settings.ttsConfig; c.voice = $0; settings.ttsConfig = c }
+                    )) {
+                        ForEach(provider.presetVoices, id: \.id) { item in
+                            Text(item.label).tag(item.id)
+                        }
+                    }
+                    .labelsHidden()
+                }
+
+                if provider != .system {
+                    labeledField("自定义音色 ID（可选覆盖）") {
+                        TextField(provider.defaultVoice, text: Binding(
+                            get: { settings.ttsConfig.voice },
+                            set: { var c = settings.ttsConfig; c.voice = $0; settings.ttsConfig = c }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(format: "语速（%.1f×）", settings.ttsConfig.speed))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(LuminaTheme.textSecondary)
+                    Slider(
+                        value: Binding(
+                            get: { settings.ttsConfig.speed },
+                            set: { var c = settings.ttsConfig; c.speed = $0; settings.ttsConfig = c }
+                        ),
+                        in: 0.6...1.8,
+                        step: 0.1
+                    )
+                    .frame(width: 150)
+                }
+            }
+
+            if !tts.lastStatusMessage.isEmpty {
+                Text(tts.lastStatusMessage)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(tts.lastStatusMessage.contains("失败") ? LuminaTheme.coral : LuminaTheme.textSecondary)
+            }
+        }
+        .bentoCard()
     }
 
     // MARK: - Screenshot Settings Content

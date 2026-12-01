@@ -93,6 +93,118 @@ enum FeatureKind: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+// MARK: - TTS Configuration Models
+
+enum TTSProviderKind: String, CaseIterable, Codable, Identifiable {
+    case system = "system"
+    case qwenDashScope = "qwenDashScope"
+    case siliconFlow = "siliconFlow"
+    case openAI = "openAI"
+    case customOpenAI = "customOpenAI"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .system: return "macOS 系统离线语音"
+        case .qwenDashScope: return "阿里云百炼 · Qwen TTS"
+        case .siliconFlow: return "硅基流动 · CosyVoice2"
+        case .openAI: return "OpenAI TTS"
+        case .customOpenAI: return "自定义 OpenAI 兼容 TTS"
+        }
+    }
+
+    var defaultBaseURL: String {
+        switch self {
+        case .system: return ""
+        case .qwenDashScope: return "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+        case .siliconFlow: return "https://api.siliconflow.cn/v1"
+        case .openAI: return "https://api.openai.com/v1"
+        case .customOpenAI: return "https://api.openai.com/v1"
+        }
+    }
+
+    var defaultModel: String {
+        switch self {
+        case .system: return "system"
+        case .qwenDashScope: return "qwen3-tts-flash"
+        case .siliconFlow: return "FunAudioLLM/CosyVoice2-0.5B"
+        case .openAI: return "tts-1"
+        case .customOpenAI: return "tts-1"
+        }
+    }
+
+    var presetVoices: [(id: String, label: String)] {
+        switch self {
+        case .system:
+            return [
+                ("auto", "自动匹配语种（推荐）"),
+                ("zh-CN", "中文（普通话）"),
+                ("en-US", "English (US)"),
+                ("ja-JP", "日本語"),
+                ("ko-KR", "한국어")
+            ]
+        case .qwenDashScope:
+            return [
+                ("Cherry", "Cherry · 芊悦（自然女声）"),
+                ("Ethan", "Ethan · 晨煦（阳光男声）"),
+                ("Chelsie", "Chelsie · 千雪（温柔女声）"),
+                ("Serena", "Serena · 苏瑶（知性女声）"),
+                ("Dylan", "Dylan · 晓东（北京话男声）"),
+                ("Jada", "Jada · 阿珍（上海话女声）"),
+                ("Sunny", "Sunny · 晴儿（四川话女声）")
+            ]
+        case .siliconFlow:
+            return [
+                ("FunAudioLLM/CosyVoice2-0.5B:anna", "Anna（温柔女声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:alex", "Alex（沉稳男声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:bella", "Bella（清新女声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:benjamin", "Benjamin（磁性男声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:claire", "Claire（知性女声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:charles", "Charles（播音男声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:diana", "Diana（活泼女声）"),
+                ("FunAudioLLM/CosyVoice2-0.5B:david", "David（温和男声）")
+            ]
+        case .openAI, .customOpenAI:
+            return [
+                ("alloy", "Alloy（中性自然）"),
+                ("nova", "Nova（清亮女声）"),
+                ("shimmer", "Shimmer（柔和女声）"),
+                ("coral", "Coral（温暖女声）"),
+                ("echo", "Echo（温和男声）"),
+                ("onyx", "Onyx（低沉男声）"),
+                ("ash", "Ash（沉稳男声）"),
+                ("sage", "Sage（知性女声）"),
+                ("fable", "Fable（叙事声线）")
+            ]
+        }
+    }
+
+    var defaultVoice: String {
+        presetVoices.first?.id ?? "alloy"
+    }
+}
+
+struct TTSConfig: Codable, Equatable {
+    var provider: TTSProviderKind
+    var baseURL: String
+    var apiKey: String
+    var modelName: String
+    var voice: String
+    var speed: Double
+
+    static var defaultConfig: TTSConfig {
+        TTSConfig(
+            provider: .system,
+            baseURL: "",
+            apiKey: "",
+            modelName: "system",
+            voice: "auto",
+            speed: 1.0
+        )
+    }
+}
+
 // MARK: - Screenshot Quality
 
 enum ScreenshotQuality: String, CaseIterable, Codable, Identifiable {
@@ -247,6 +359,7 @@ struct RadialSlot: Codable, Equatable, Identifiable {
 
 enum CapsuleActionItem: String, CaseIterable, Codable, Identifiable {
     case copy = "copy"
+    case speak = "speak"
     case translate = "translate"
     case explain = "explain"
     case summarize = "summarize"
@@ -257,6 +370,7 @@ enum CapsuleActionItem: String, CaseIterable, Codable, Identifiable {
     var shortName: String {
         switch self {
         case .copy: return "复制"
+        case .speak: return "朗读"
         case .translate: return "翻译"
         case .explain: return "解释"
         case .summarize: return "总结"
@@ -267,6 +381,7 @@ enum CapsuleActionItem: String, CaseIterable, Codable, Identifiable {
     var displayName: String {
         switch self {
         case .copy: return "复制（支持网页强力复制）"
+        case .speak: return "朗读（云端 / 系统 TTS）"
         case .translate: return "划词翻译"
         case .explain: return "划词解释"
         case .summarize: return "划词总结"
@@ -277,6 +392,7 @@ enum CapsuleActionItem: String, CaseIterable, Codable, Identifiable {
     var symbolName: String {
         switch self {
         case .copy: return "doc.on.doc"
+        case .speak: return "speaker.wave.2"
         case .translate: return "character.book.closed"
         case .explain: return "lightbulb"
         case .summarize: return "text.alignleft"
@@ -286,7 +402,7 @@ enum CapsuleActionItem: String, CaseIterable, Codable, Identifiable {
 
     var featureKind: FeatureKind? {
         switch self {
-        case .copy: return nil
+        case .copy, .speak: return nil
         case .translate: return .translate
         case .explain: return .explain
         case .summarize: return .summarize
@@ -303,6 +419,7 @@ struct CapsuleActionConfig: Codable, Equatable, Identifiable {
     static var defaultList: [CapsuleActionConfig] {
         [
             CapsuleActionConfig(action: .copy, isEnabled: true),
+            CapsuleActionConfig(action: .speak, isEnabled: true),
             CapsuleActionConfig(action: .translate, isEnabled: true),
             CapsuleActionConfig(action: .explain, isEnabled: true),
             CapsuleActionConfig(action: .summarize, isEnabled: true),
@@ -691,6 +808,9 @@ final class SettingsStore: ObservableObject {
     @Published var capsuleActions: [CapsuleActionConfig] {
         didSet { save() }
     }
+    @Published var ttsConfig: TTSConfig {
+        didSet { save() }
+    }
     @Published var apiConfigs: [FeatureKind: APIEndpointConfig] {
         didSet { save() }
     }
@@ -719,6 +839,7 @@ final class SettingsStore: ObservableObject {
         var logMaxLines: Int?
         var githubRepo: String?
         var capsuleActions: [CapsuleActionConfig]?
+        var ttsConfig: TTSConfig?
         var apiConfigs: [String: APIEndpointConfig]
     }
 
@@ -757,6 +878,7 @@ final class SettingsStore: ObservableObject {
             let savedRepo = decoded.githubRepo?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.githubRepo = savedRepo.isEmpty ? "oswin-creator/LuminaAI" : savedRepo
             self.capsuleActions = Self.normalizedCapsuleActions(decoded.capsuleActions)
+            self.ttsConfig = decoded.ttsConfig ?? .defaultConfig
             for (raw, cfg) in decoded.apiConfigs {
                 if let kind = FeatureKind(rawValue: raw) {
                     defaults[kind] = cfg
@@ -785,6 +907,7 @@ final class SettingsStore: ObservableObject {
             self.logMaxLines = 500
             self.githubRepo = "oswin-creator/LuminaAI"
             self.capsuleActions = CapsuleActionConfig.defaultList
+            self.ttsConfig = .defaultConfig
             self.apiConfigs = defaults
         }
         self.launchAtLogin = Self.isLaunchAtLoginEnabled()
@@ -1052,6 +1175,7 @@ final class SettingsStore: ObservableObject {
             logMaxLines: logMaxLines,
             githubRepo: githubRepo,
             capsuleActions: capsuleActions,
+            ttsConfig: ttsConfig,
             apiConfigs: encodedMap
         )
         if let data = try? JSONEncoder().encode(persisted) {

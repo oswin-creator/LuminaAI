@@ -261,7 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 permissions: PermissionManager.shared,
                 logger: AppLogger.shared,
                 updater: UpdateManager.shared,
-                clipboardStore: ClipboardHistoryStore.shared
+                clipboardStore: ClipboardHistoryStore.shared,
+                tts: TTSManager.shared
             )
             win.contentView = NSHostingView(rootView: rootView)
             self.mainWindow = win

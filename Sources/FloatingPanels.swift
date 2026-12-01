@@ -223,6 +223,10 @@ final class ReplyPanelViewModel: ObservableObject {
             self?.copiedToastVisible = false
         }
     }
+
+    var latestAssistantText: String {
+        messages.last(where: { $0.role == "assistant" && !$0.text.isEmpty })?.text ?? ""
+    }
 }
 
 // MARK: - Floating Panel Controller
@@ -230,9 +234,14 @@ final class ReplyPanelViewModel: ObservableObject {
 final class FloatingPanelController: NSObject, NSWindowDelegate {
     static let shared = FloatingPanelController()
 
+    private struct ReplySession {
+        let id: UUID
+        let panel: KeyableFloatingPanel
+        let vm: ReplyPanelViewModel
+    }
+
     private var capsulePanel: NSPanel?
-    private var replyPanel: KeyableFloatingPanel?
-    private var replyVM: ReplyPanelViewModel?
+    private var replySessions: [UUID: ReplySession] = [:]
     private var outsideClickGlobalMonitor: Any?
     private var outsideClickLocalMonitor: Any?
 
@@ -251,6 +260,11 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
                 TextSelectionMonitor.shared.performSmartCopy(fallbackText: text) { usedForceCopy in
                     ToastHUD.shared.show(usedForceCopy ? "已强力复制文字到剪贴板" : "已复制文字到剪贴板")
                 }
+                return
+            }
+
+            if item == .speak {
+                TTSManager.shared.speak(text)
                 return
             }
 
@@ -298,7 +312,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.identifier = NSUserInterfaceItemIdentifier("LuminaSelectionCapsule")
-        panel.level = .floating
+        // Use popUpMenu level so the capsule floats cleanly ABOVE LuminaReplyPanel (even when pinned!)
+        panel.level = .popUpMenu
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false // Clean SwiftUI shadow inside transparent margin
@@ -350,8 +365,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     private func presentReplyPanel(vm: ReplyPanelViewModel, near point: NSPoint) {
-        dismissReplyPanel()
-        self.replyVM = vm
+        let sessionID = UUID()
 
         let width: CGFloat = 500
         let height: CGFloat = 450
@@ -365,7 +379,15 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             y = min(point.y + 8, bounds.maxY - height - 8)
         }
 
-        // Native chromeless NSPanel: gives genuine macOS shadow, rounded corners,
+        // Gently cascade if another reply panel already occupies nearly the same spot
+        for existing in replySessions.values {
+            if abs(existing.panel.frame.origin.x - x) < 28 && abs(existing.panel.frame.origin.y - y) < 28 {
+                x = min(x + 26, bounds.maxX - width - 8)
+                y = max(y - 26, bounds.minY + 8)
+            }
+        }
+
+        // Native chromeless NSPanel: genuine macOS shadow, rounded corners,
         // wide 4-edge + 4-corner resize zones, and native macOS resize cursors everywhere,
         // while .nonactivatingPanel prevents raising the main dashboard window!
         let panel = KeyableFloatingPanel(
@@ -391,15 +413,16 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
         let rootView = ReplyFloatingView(
             vm: vm,
+            tts: TTSManager.shared,
             onTogglePin: { [weak panel] pinned in
                 panel?.level = pinned ? .statusBar : .floating
             },
             onOpenSettings: { [weak self] in
-                self?.dismissReplyPanel()
+                self?.dismissReplySession(id: sessionID)
                 NotificationCenter.default.post(name: .luminaOpenMainWindow, object: nil)
             },
             onClose: { [weak self] in
-                self?.dismissReplyPanel()
+                self?.dismissReplySession(id: sessionID)
             }
         )
 
@@ -415,40 +438,45 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             panel.animator().alphaValue = 1.0
         }
 
-        self.replyPanel = panel
-        installOutsideClickMonitors()
+        replySessions[sessionID] = ReplySession(id: sessionID, panel: panel, vm: vm)
+        installOutsideClickMonitorsIfNeeded()
     }
 
-    private func installOutsideClickMonitors() {
-        removeOutsideClickMonitors()
+    private func installOutsideClickMonitorsIfNeeded() {
+        guard outsideClickGlobalMonitor == nil else { return }
 
-        // Global clicks in other apps
+        // Global clicks in other apps: dismiss only unpinned reply panels that don't contain the click
         outsideClickGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.handlePotentialOutsideClick()
+            self?.handleGlobalOutsideClick()
         }
 
-        // Local clicks in other LuminaAI windows (e.g. clicking main dashboard)
+        // Local clicks in other LuminaAI windows (ignoring reply panels themselves & the selection capsule)
         outsideClickLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            if let self = self,
-               let panel = self.replyPanel,
-               let vm = self.replyVM,
-               !vm.isPinned,
-               let clickedWin = event.window,
-               clickedWin !== panel,
-               clickedWin.level.rawValue < NSWindow.Level.popUpMenu.rawValue {
-                self.dismissReplyPanel()
+            if let self = self, let clickedWin = event.window {
+                let winID = clickedWin.identifier?.rawValue ?? ""
+                if winID != "LuminaSelectionCapsule" && winID != "LuminaReplyPanel" && clickedWin.level.rawValue < NSWindow.Level.popUpMenu.rawValue {
+                    self.dismissUnpinnedSessions(excluding: nil)
+                }
             }
             return event
         }
     }
 
-    private func handlePotentialOutsideClick() {
-        guard let panel = replyPanel, let vm = replyVM, !vm.isPinned else { return }
+    private func handleGlobalOutsideClick() {
         let clickPoint = NSEvent.mouseLocation
-        if !panel.frame.contains(clickPoint) {
-            DispatchQueue.main.async { [weak self] in
-                self?.dismissReplyPanel()
+        let toDismiss = replySessions.values.filter { !$0.vm.isPinned && !$0.panel.frame.contains(clickPoint) }
+        guard !toDismiss.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            for session in toDismiss {
+                self?.dismissReplySession(id: session.id)
             }
+        }
+    }
+
+    private func dismissUnpinnedSessions(excluding keepID: UUID?) {
+        let ids = replySessions.values.filter { !$0.vm.isPinned && $0.id != keepID }.map(\.id)
+        for id in ids {
+            dismissReplySession(id: id)
         }
     }
 
@@ -463,13 +491,21 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    func dismissReplySession(id: UUID) {
+        guard let session = replySessions.removeValue(forKey: id) else { return }
+        session.vm.stopStreaming()
+        session.panel.orderOut(nil)
+        session.panel.contentView = nil
+        if replySessions.isEmpty {
+            removeOutsideClickMonitors()
+        }
+    }
+
     func dismissReplyPanel() {
-        removeOutsideClickMonitors()
-        replyVM?.stopStreaming()
-        replyPanel?.orderOut(nil)
-        replyPanel?.contentView = nil
-        replyPanel = nil
-        replyVM = nil
+        let allIDs = Array(replySessions.keys)
+        for id in allIDs {
+            dismissReplySession(id: id)
+        }
     }
 }
 
@@ -483,7 +519,7 @@ final class KeyableFloatingPanel: NSPanel {
         // Use native performDrag(with:) when dragging inside the top header bar (excluding right action buttons)
         if event.type == .leftMouseDown {
             let pt = event.locationInWindow
-            let headerRect = NSRect(x: 10, y: frame.height - 48, width: max(40, frame.width - 260), height: 40)
+            let headerRect = NSRect(x: 10, y: frame.height - 48, width: max(40, frame.width - 335), height: 40)
             if headerRect.contains(pt) {
                 performDrag(with: event)
                 return
@@ -547,6 +583,7 @@ struct SelectionCapsuleView: View {
 
 struct ReplyFloatingView: View {
     @ObservedObject var vm: ReplyPanelViewModel
+    @ObservedObject var tts: TTSManager
     let onTogglePin: (Bool) -> Void
     let onOpenSettings: () -> Void
     let onClose: () -> Void
@@ -600,6 +637,27 @@ struct ReplyFloatingView: View {
                         .buttonStyle(.plain)
                         .disabled(vm.isStreaming)
                         .help("单次使用多模态大模型重新提取图中文字")
+                    }
+
+                    if !vm.latestAssistantText.isEmpty {
+                        Button(action: { tts.toggleSpeak(vm.latestAssistantText) }) {
+                            HStack(spacing: 4) {
+                                if tts.isLoading {
+                                    ProgressView().scaleEffect(0.5).frame(width: 11, height: 11)
+                                } else {
+                                    Image(systemName: tts.isSpeaking ? "stop.fill" : "speaker.wave.2")
+                                        .font(.system(size: 11))
+                                }
+                                Text(tts.isSpeaking ? "停止" : "朗读")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundColor(tts.isSpeaking ? Color(red: 0.85, green: 0.33, blue: 0.31) : Color(red: 0.15, green: 0.16, blue: 0.18))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.black.opacity(0.05)))
+                        }
+                        .buttonStyle(.plain)
+                        .help(tts.isSpeaking ? "停止朗读" : "朗读当前回复内容")
                     }
 
                     Button(action: { vm.copyLatestReply() }) {
