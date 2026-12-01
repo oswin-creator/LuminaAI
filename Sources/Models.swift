@@ -831,8 +831,12 @@ final class SettingsStore: ObservableObject {
         didSet { save() }
     }
     @Published var ttsConfig: TTSConfig {
-        didSet { save() }
+        didSet {
+            ttsProfiles[ttsConfig.provider] = ttsConfig
+            save()
+        }
     }
+    var ttsProfiles: [TTSProviderKind: TTSConfig] = [:]
     @Published var apiConfigs: [FeatureKind: APIEndpointConfig] {
         didSet { save() }
     }
@@ -862,6 +866,7 @@ final class SettingsStore: ObservableObject {
         var githubRepo: String?
         var capsuleActions: [CapsuleActionConfig]?
         var ttsConfig: TTSConfig?
+        var ttsProfiles: [String: TTSConfig]?
         var apiConfigs: [String: APIEndpointConfig]
     }
 
@@ -900,7 +905,18 @@ final class SettingsStore: ObservableObject {
             let savedRepo = decoded.githubRepo?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.githubRepo = savedRepo.isEmpty ? "oswin-creator/LuminaAI" : savedRepo
             self.capsuleActions = Self.normalizedCapsuleActions(decoded.capsuleActions)
-            self.ttsConfig = decoded.ttsConfig ?? .defaultConfig
+            let loadedTTS = decoded.ttsConfig ?? .defaultConfig
+            self.ttsConfig = loadedTTS
+            var profiles: [TTSProviderKind: TTSConfig] = [:]
+            if let savedProfiles = decoded.ttsProfiles {
+                for (raw, cfg) in savedProfiles {
+                    if let kind = TTSProviderKind(rawValue: raw) {
+                        profiles[kind] = cfg
+                    }
+                }
+            }
+            profiles[loadedTTS.provider] = loadedTTS
+            self.ttsProfiles = profiles
             for (raw, cfg) in decoded.apiConfigs {
                 if let kind = FeatureKind(rawValue: raw) {
                     defaults[kind] = cfg
@@ -930,6 +946,7 @@ final class SettingsStore: ObservableObject {
             self.githubRepo = "oswin-creator/LuminaAI"
             self.capsuleActions = CapsuleActionConfig.defaultList
             self.ttsConfig = .defaultConfig
+            self.ttsProfiles = [.system: .defaultConfig]
             self.apiConfigs = defaults
         }
         self.launchAtLogin = Self.isLaunchAtLoginEnabled()
@@ -1089,6 +1106,23 @@ final class SettingsStore: ObservableObject {
         return NSImage(contentsOf: url)
     }
 
+    func switchTTSProvider(to newProvider: TTSProviderKind) {
+        // Persist current provider's settings before switching
+        ttsProfiles[ttsConfig.provider] = ttsConfig
+        if let saved = ttsProfiles[newProvider] {
+            ttsConfig = saved
+        } else {
+            ttsConfig = TTSConfig(
+                provider: newProvider,
+                baseURL: newProvider.defaultBaseURL,
+                apiKey: "",
+                modelName: newProvider.defaultModel,
+                voice: newProvider.defaultVoice,
+                speed: ttsConfig.speed
+            )
+        }
+    }
+
     func resetCapsuleActions() {
         capsuleActions = CapsuleActionConfig.defaultList
     }
@@ -1175,6 +1209,10 @@ final class SettingsStore: ObservableObject {
         for (k, v) in apiConfigs {
             encodedMap[k.rawValue] = v
         }
+        var encodedTTSProfiles: [String: TTSConfig] = [:]
+        for (k, v) in ttsProfiles {
+            encodedTTSProfiles[k.rawValue] = v
+        }
         let persisted = PersistedSettings(
             showInDock: showInDock,
             showInMenuBar: showInMenuBar,
@@ -1198,6 +1236,7 @@ final class SettingsStore: ObservableObject {
             githubRepo: githubRepo,
             capsuleActions: capsuleActions,
             ttsConfig: ttsConfig,
+            ttsProfiles: encodedTTSProfiles,
             apiConfigs: encodedMap
         )
         if let data = try? JSONEncoder().encode(persisted) {

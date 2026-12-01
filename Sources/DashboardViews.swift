@@ -53,6 +53,7 @@ final class DashboardViewModel: ObservableObject {
         }
     }
     @Published var showAPIKeyPlaintext: Bool = false
+    @Published var showTTSAPIKeyPlaintext: Bool = false
     @Published var isTestingConnection: Bool = false
     @Published var testResultSuccess: Bool? = nil
     @Published var testResultMessage: String = ""
@@ -1378,12 +1379,7 @@ struct MainDashboardView: View {
                     Picker("", selection: Binding(
                         get: { settings.ttsConfig.provider },
                         set: { newProv in
-                            var cfg = settings.ttsConfig
-                            cfg.provider = newProv
-                            cfg.baseURL = newProv.defaultBaseURL
-                            cfg.modelName = newProv.defaultModel
-                            cfg.voice = newProv.defaultVoice
-                            settings.ttsConfig = cfg
+                            settings.switchTTSProvider(to: newProv)
                         }
                     )) {
                         ForEach(TTSProviderKind.allCases) { p in
@@ -1431,11 +1427,27 @@ struct MainDashboardView: View {
                 }
 
                 labeledField("API Key") {
-                    SecureField("输入该 TTS 服务商的 API Key", text: Binding(
-                        get: { settings.ttsConfig.apiKey },
-                        set: { var c = settings.ttsConfig; c.apiKey = $0; settings.ttsConfig = c }
-                    ))
-                    .textFieldStyle(.roundedBorder)
+                    HStack(spacing: 8) {
+                        if vm.showTTSAPIKeyPlaintext {
+                            TextField("输入该 TTS 服务商的 API Key", text: Binding(
+                                get: { settings.ttsConfig.apiKey },
+                                set: { var c = settings.ttsConfig; c.apiKey = $0; settings.ttsConfig = c }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                        } else {
+                            SecureField("输入该 TTS 服务商的 API Key", text: Binding(
+                                get: { settings.ttsConfig.apiKey },
+                                set: { var c = settings.ttsConfig; c.apiKey = $0; settings.ttsConfig = c }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                        }
+                        Button(action: { vm.showTTSAPIKeyPlaintext.toggle() }) {
+                            Image(systemName: vm.showTTSAPIKeyPlaintext ? "eye.slash" : "eye")
+                                .foregroundColor(LuminaTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(vm.showTTSAPIKeyPlaintext ? "隐藏 API Key" : "显示 API Key")
+                    }
                 }
             }
 
