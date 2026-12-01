@@ -26,6 +26,11 @@
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
     <key>NSScreenCaptureUsageDescription</key>
     <string>LuminaAI 需要「屏幕录制」权限以支持快捷键框选截屏、文字识别（OCR）及多模态 AI 提问。</string>
     <key>NSAccessibilityUsageDescription</key>

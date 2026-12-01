@@ -299,9 +299,21 @@ final class TTSManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVSpe
         if let b64 = audio["data"] as? String, !b64.isEmpty, let decoded = Data(base64Encoded: b64) {
             return decoded
         }
-        if let audioURLStr = audio["url"] as? String, let audioURL = URL(string: audioURLStr) {
-            let (wavData, _) = try await URLSession.shared.data(from: audioURL)
-            return wavData
+        if let audioURLStr = audio["url"] as? String {
+            // Alibaba DashScope OSS returns http:// links by default; upgrade to https:// cleanly
+            let secureStr = audioURLStr.hasPrefix("http://")
+                ? "https://" + audioURLStr.dropFirst(7)
+                : audioURLStr
+            if let httpsURL = URL(string: secureStr),
+               let (wavData, resp) = try? await URLSession.shared.data(from: httpsURL),
+               let httpResp = resp as? HTTPURLResponse,
+               (200...299).contains(httpResp.statusCode) {
+                return wavData
+            }
+            if let origURL = URL(string: audioURLStr) {
+                let (wavData, _) = try await URLSession.shared.data(from: origURL)
+                return wavData
+            }
         }
         throw NSError(domain: "LuminaTTS", code: -4, userInfo: [NSLocalizedDescriptionKey: "未在百炼响应中找到音频数据"])
     }
