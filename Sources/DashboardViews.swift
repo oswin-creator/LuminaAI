@@ -1372,25 +1372,44 @@ struct MainDashboardView: View {
                 .buttonStyle(.plain)
             }
 
-            // Provider Picker
+            // Provider Picker + Quick Console Link
             labeledField("语音引擎") {
-                Picker("", selection: Binding(
-                    get: { settings.ttsConfig.provider },
-                    set: { newProv in
-                        var cfg = settings.ttsConfig
-                        cfg.provider = newProv
-                        cfg.baseURL = newProv.defaultBaseURL
-                        cfg.modelName = newProv.defaultModel
-                        cfg.voice = newProv.defaultVoice
-                        settings.ttsConfig = cfg
+                HStack(spacing: 10) {
+                    Picker("", selection: Binding(
+                        get: { settings.ttsConfig.provider },
+                        set: { newProv in
+                            var cfg = settings.ttsConfig
+                            cfg.provider = newProv
+                            cfg.baseURL = newProv.defaultBaseURL
+                            cfg.modelName = newProv.defaultModel
+                            cfg.voice = newProv.defaultVoice
+                            settings.ttsConfig = cfg
+                        }
+                    )) {
+                        ForEach(TTSProviderKind.allCases) { p in
+                            Text(p.displayName).tag(p)
+                        }
                     }
-                )) {
-                    ForEach(TTSProviderKind.allCases) { p in
-                        Text(p.displayName).tag(p)
+                    .labelsHidden()
+                    .frame(maxWidth: 280, alignment: .leading)
+
+                    if let consoleURL = provider.consoleURL {
+                        Button(action: { NSWorkspace.shared.open(consoleURL) }) {
+                            HStack(spacing: 4) {
+                                Text(provider.consoleLinkLabel)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundColor(LuminaTheme.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.black.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help(consoleURL.absoluteString)
                     }
                 }
-                .labelsHidden()
-                .frame(maxWidth: 280, alignment: .leading)
             }
 
             if provider != .system {

@@ -183,6 +183,28 @@ enum TTSProviderKind: String, CaseIterable, Codable, Identifiable {
     var defaultVoice: String {
         presetVoices.first?.id ?? "alloy"
     }
+
+    var consoleURL: URL? {
+        switch self {
+        case .qwenDashScope:
+            return URL(string: "https://bailian.console.aliyun.com/")
+        case .siliconFlow:
+            return URL(string: "https://cloud.siliconflow.cn/")
+        case .openAI:
+            return URL(string: "https://platform.openai.com/api-keys")
+        case .system, .customOpenAI:
+            return nil
+        }
+    }
+
+    var consoleLinkLabel: String {
+        switch self {
+        case .qwenDashScope: return "打开阿里云百炼控制台"
+        case .siliconFlow: return "打开硅基流动控制台"
+        case .openAI: return "打开 OpenAI API Keys"
+        case .system, .customOpenAI: return ""
+        }
+    }
 }
 
 struct TTSConfig: Codable, Equatable {
