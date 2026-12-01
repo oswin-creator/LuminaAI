@@ -17,7 +17,17 @@ final class ClipboardHistoryStore: ObservableObject {
 
     private var pollTimer: Timer?
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
+    private var suppressUntil: Date = .distantPast
     private let ioQueue = DispatchQueue(label: "com.lumina.ai.clipboard.io", qos: .utility)
+
+    /// Temporarily suppresses clipboard history recording during internal clipboard-preserving Cmd+C probes
+    func suppressTemporarily(for duration: TimeInterval = 0.5) {
+        suppressUntil = Date().addingTimeInterval(duration)
+    }
+
+    func syncChangeCount() {
+        lastChangeCount = NSPasteboard.general.changeCount
+    }
 
     private init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -60,6 +70,10 @@ final class ClipboardHistoryStore: ObservableObject {
 
     private func pollPasteboard() {
         guard SettingsStore.shared.enableClipboardHistory else {
+            lastChangeCount = NSPasteboard.general.changeCount
+            return
+        }
+        if Date() < suppressUntil {
             lastChangeCount = NSPasteboard.general.changeCount
             return
         }

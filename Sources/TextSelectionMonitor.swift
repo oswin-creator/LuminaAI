@@ -87,7 +87,39 @@ final class TextSelectionMonitor {
         }
     }
 
+    /// Paginated document apps whose Accessibility kAXSelectedTextAttribute notoriously truncates cross-page selections
+    private static let preferClipboardBundleIDs: Set<String> = [
+        "com.microsoft.Word",
+        "com.kingsoft.wpsoffice.mac",
+        "com.apple.iWork.Pages",
+        "com.apple.Preview",
+        "com.adobe.Reader",
+        "com.adobe.Acrobat.Pro"
+    ]
+
     private func extractAndTrigger(at screenPoint: NSPoint) {
+        let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let shouldPreferClipboard = Self.preferClipboardBundleIDs.contains(frontBundleID)
+            && SettingsStore.shared.useClipboardFallbackForSelection
+
+        if shouldPreferClipboard {
+            readSelectedTextViaClipboardFallback { [weak self] copiedText in
+                guard let self = self else { return }
+                if let text = copiedText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    self.lastTriggerTime = Date()
+                    self.onTextSelected?(text, screenPoint)
+                    return
+                }
+                // Fallback to Accessibility if Cmd+C yielded nothing
+                if let axText = self.readSelectedTextViaAccessibility()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !axText.isEmpty {
+                    self.lastTriggerTime = Date()
+                    self.onTextSelected?(axText, screenPoint)
+                }
+            }
+            return
+        }
+
         if let axText = readSelectedTextViaAccessibility(),
            !axText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lastTriggerTime = Date()
@@ -171,6 +203,9 @@ final class TextSelectionMonitor {
     }
 
     private func readSelectedTextViaClipboardFallback(completion: @escaping (String?) -> Void) {
+        // Prevent ClipboardHistoryStore from recording this temporary internal Cmd+C probe
+        ClipboardHistoryStore.shared.suppressTemporarily(for: 0.65)
+
         let pb = NSPasteboard.general
         let previousChangeCount = pb.changeCount
         let previousString = pb.string(forType: .string)
@@ -188,9 +223,10 @@ final class TextSelectionMonitor {
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
             let newCount = pb.changeCount
             guard newCount != previousChangeCount else {
+                ClipboardHistoryStore.shared.syncChangeCount()
                 completion(nil)
                 return
             }
@@ -200,6 +236,7 @@ final class TextSelectionMonitor {
                 pb.clearContents()
                 pb.setString(prev, forType: .string)
             }
+            ClipboardHistoryStore.shared.syncChangeCount()
             completion(copied)
         }
     }
