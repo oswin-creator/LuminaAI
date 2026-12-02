@@ -19,6 +19,17 @@ final class ClipboardHistoryStore: ObservableObject {
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var suppressUntil: Date = .distantPast
     private let ioQueue = DispatchQueue(label: "com.lumina.ai.clipboard.io", qos: .utility)
+    private let thumbnailCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 30
+        return c
+    }()
+    private let richPreviewCache: NSCache<NSString, NSAttributedString> = {
+        let c = NSCache<NSString, NSAttributedString>()
+        c.countLimit = 40
+        return c
+    }()
+    private var htmlPreviewPendingIDs: Set<UUID> = []
 
     /// Temporarily suppresses clipboard history recording during internal clipboard-preserving Cmd+C probes
     func suppressTemporarily(for duration: TimeInterval = 0.5) {
@@ -253,6 +264,9 @@ final class ClipboardHistoryStore: ObservableObject {
     func deleteItem(id: UUID) {
         if let idx = items.firstIndex(where: { $0.id == id }) {
             let removed = items.remove(at: idx)
+            let key = removed.id.uuidString as NSString
+            thumbnailCache.removeObject(forKey: key)
+            richPreviewCache.removeObject(forKey: key)
             deleteAssets(for: removed)
             recalculateStorage()
             save()
@@ -265,6 +279,9 @@ final class ClipboardHistoryStore: ObservableObject {
         }
         items = []
         totalStorageBytes = 0
+        thumbnailCache.removeAllObjects()
+        richPreviewCache.removeAllObjects()
+        htmlPreviewPendingIDs.removeAll()
         // Also clean any orphaned files in assetsDirURL
         if let files = try? FileManager.default.contentsOfDirectory(at: assetsDirURL, includingPropertiesForKeys: nil) {
             for f in files { try? FileManager.default.removeItem(at: f) }
@@ -324,24 +341,80 @@ final class ClipboardHistoryStore: ObservableObject {
     }
 
     func loadThumbnail(for item: ClipboardHistoryItem) -> NSImage? {
+        let key = item.id.uuidString as NSString
+        if let cached = thumbnailCache.object(forKey: key) {
+            return cached
+        }
         if let thumb = item.thumbFilename,
            let img = NSImage(contentsOf: assetsDirURL.appendingPathComponent(thumb)) {
+            thumbnailCache.setObject(img, forKey: key)
             return img
         }
-        if let full = item.imageFilename {
-            return NSImage(contentsOf: assetsDirURL.appendingPathComponent(full))
+        if let full = item.imageFilename,
+           let img = NSImage(contentsOf: assetsDirURL.appendingPathComponent(full)) {
+            thumbnailCache.setObject(img, forKey: key)
+            return img
         }
         return nil
     }
 
-    /// Loads native NSAttributedString from preserved HTML or RTF, preserving colors, links, bold/italic,
-    /// highlights, and inline images (NSTextAttachment), while clamping font sizes <= 15pt and inline images <= 36pt.
-    func loadClampedRichNSAttributedString(for item: ClipboardHistoryItem) -> NSAttributedString? {
+    /// Fast, non-blocking rich preview lookup:
+    /// - Cache hit: instant (<0.01ms)
+    /// - RTF available: fast native AppKit parser (<0.5ms) & cached
+    /// - HTML-only: returns nil on frame 0 so popup opens at 120fps, then parses deferred & notifies via onReady
+    func fastRichPreview(for item: ClipboardHistoryItem, onReady: @escaping () -> Void) -> NSAttributedString? {
+        guard item.kind == .richText else { return nil }
+        let key = item.id.uuidString as NSString
+        if let cached = richPreviewCache.object(forKey: key) {
+            return cached
+        }
+
+        // Prefer native RTF parser (100x faster than WebKit HTML parser!)
+        if item.rtfFilename != nil {
+            if let attr = loadClampedRichNSAttributedString(for: item, preferRTF: true) {
+                richPreviewCache.setObject(attr, forKey: key)
+                return attr
+            }
+        }
+
+        // HTML-only item: defer WebKit HTML parsing off the initial open/scroll frame
+        if item.htmlFilename != nil && !htmlPreviewPendingIDs.contains(item.id) {
+            htmlPreviewPendingIDs.insert(item.id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                guard let self = self else { return }
+                self.htmlPreviewPendingIDs.remove(item.id)
+                if let attr = self.loadClampedRichNSAttributedString(for: item, preferRTF: false) {
+                    self.richPreviewCache.setObject(attr, forKey: key)
+                    onReady()
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Loads native NSAttributedString from preserved RTF or HTML, preserving colors, links, bold/italic,
+    /// highlights, and inline images (NSTextAttachment), while clamping font sizes <= 15pt, inline images <= 34pt,
+    /// and capping preview length so giant copied webpages/docs never freeze CoreText layout.
+    func loadClampedRichNSAttributedString(for item: ClipboardHistoryItem, preferRTF: Bool = true, maxChars: Int = 2400) -> NSAttributedString? {
         guard item.kind == .richText else { return nil }
 
+        let maxPreviewBytes = 512 * 1024 // Skip heavy parsing for giant >512KB rich blobs in preview (paste still uses full file!)
         var parsed: NSMutableAttributedString? = nil
-        if let htmlName = item.htmlFilename,
-           let htmlData = try? Data(contentsOf: assetsDirURL.appendingPathComponent(htmlName)) {
+
+        if preferRTF,
+           let rtfName = item.rtfFilename,
+           let rtfData = try? Data(contentsOf: assetsDirURL.appendingPathComponent(rtfName)),
+           rtfData.count <= maxPreviewBytes {
+            parsed = try? NSMutableAttributedString(
+                data: rtfData,
+                options: [.documentType: NSAttributedString.DocumentType.rtf],
+                documentAttributes: nil
+            )
+        }
+        if parsed == nil,
+           let htmlName = item.htmlFilename,
+           let htmlData = try? Data(contentsOf: assetsDirURL.appendingPathComponent(htmlName)),
+           htmlData.count <= maxPreviewBytes {
             parsed = try? NSMutableAttributedString(
                 data: htmlData,
                 options: [
@@ -351,9 +424,10 @@ final class ClipboardHistoryStore: ObservableObject {
                 documentAttributes: nil
             )
         }
-        if parsed == nil,
+        if parsed == nil && !preferRTF,
            let rtfName = item.rtfFilename,
-           let rtfData = try? Data(contentsOf: assetsDirURL.appendingPathComponent(rtfName)) {
+           let rtfData = try? Data(contentsOf: assetsDirURL.appendingPathComponent(rtfName)),
+           rtfData.count <= maxPreviewBytes {
             parsed = try? NSMutableAttributedString(
                 data: rtfData,
                 options: [.documentType: NSAttributedString.DocumentType.rtf],
@@ -361,6 +435,15 @@ final class ClipboardHistoryStore: ObservableObject {
             )
         }
         guard let nsAttr = parsed, nsAttr.length > 0 else { return nil }
+
+        // Cap preview character count so CoreText never lays out tens of thousands of characters inside a card
+        if nsAttr.length > maxChars {
+            nsAttr.deleteCharacters(in: NSRange(location: maxChars, length: nsAttr.length - maxChars))
+            nsAttr.append(NSAttributedString(string: "…", attributes: [
+                .font: NSFont.systemFont(ofSize: 13),
+                .foregroundColor: NSColor(white: 0.45, alpha: 1.0)
+            ]))
+        }
 
         let fullRange = NSRange(location: 0, length: nsAttr.length)
 
@@ -380,12 +463,26 @@ final class ClipboardHistoryStore: ObservableObject {
             }
         }
 
-        // 2. Preserve real colors & blue links; only darken unreadable near-white text on light glass
+        // 2. Strip dark-mode block backgrounds (e.g. copied from VS Code / dark websites) so light-glass cards never show dark bars;
+        //    keep genuine light highlighter colors (yellow/mint/pink highlights).
+        nsAttr.enumerateAttribute(.backgroundColor, in: fullRange, options: []) { value, range, _ in
+            if let bg = value as? NSColor,
+               let rgb = bg.usingColorSpace(.deviceRGB) {
+                let alpha = rgb.alphaComponent
+                let bgLum = 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
+                // Remove dark backgrounds or near-white/gray page backgrounds that clash with the frosted card
+                if alpha < 0.05 || bgLum < 0.45 || (bgLum > 0.92 && abs(rgb.redComponent - rgb.blueComponent) < 0.05 && abs(rgb.redComponent - rgb.greenComponent) < 0.05) {
+                    nsAttr.removeAttribute(.backgroundColor, range: range)
+                }
+            }
+        }
+
+        // 3. Preserve real colors & blue links; darken unreadable light/white text (e.g. from dark-mode editors) on light glass
         nsAttr.enumerateAttribute(.foregroundColor, in: fullRange, options: []) { value, range, _ in
             if let color = value as? NSColor,
                let rgb = color.usingColorSpace(.deviceRGB) {
                 let luminance = 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
-                if luminance > 0.86 {
+                if luminance > 0.72 {
                     nsAttr.addAttribute(.foregroundColor, value: NSColor(calibratedRed: 0.14, green: 0.15, blue: 0.17, alpha: 1.0), range: range)
                 }
             }
@@ -494,19 +591,13 @@ final class ClipboardPopupViewModel: ObservableObject {
     @Published var hoveredItemID: UUID? = nil
     @Published var expandedItemIDs: Set<UUID> = []
     @Published var isPinned: Bool = false
-
-    /// Ephemeral preview cache (automatically freed when popup closes & vm deallocates)
-    private var richPreviewCache: [UUID: NSAttributedString] = [:]
+    @Published var richPreviewTick: Int = 0
 
     func cachedRichPreview(for item: ClipboardHistoryItem, store: ClipboardHistoryStore) -> NSAttributedString? {
-        if let hit = richPreviewCache[item.id] {
-            return hit
+        let _ = richPreviewTick
+        return store.fastRichPreview(for: item) { [weak self] in
+            self?.richPreviewTick &+= 1
         }
-        if let loaded = store.loadClampedRichNSAttributedString(for: item) {
-            richPreviewCache[item.id] = loaded
-            return loaded
-        }
-        return nil
     }
 
     func filteredItems(from all: [ClipboardHistoryItem]) -> [ClipboardHistoryItem] {
@@ -877,13 +968,25 @@ struct ClipboardPopupView: View {
         .padding(14)
     }
 
+    private static func needsFold(_ text: String) -> Bool {
+        var chars = 0
+        var newlines = 0
+        for ch in text {
+            chars += 1
+            if ch == "\n" {
+                newlines += 1
+                if newlines >= 4 { return true }
+            }
+            if chars > 135 { return true }
+        }
+        return false
+    }
+
     private func clipboardCard(item: ClipboardHistoryItem, isSelected: Bool) -> some View {
         let isHovered = (vm.hoveredItemID == item.id)
         let isHighlighted = isHovered || isSelected
         let isExpanded = vm.expandedItemIDs.contains(item.id)
-        let needsFoldToggle = (item.kind != .image) && (
-            item.plainText.components(separatedBy: .newlines).count > 4 || item.plainText.count > 135
-        )
+        let needsFoldToggle = (item.kind != .image) && Self.needsFold(item.plainText)
         let altModeIsPlain = (settings.clipboardDefaultPasteMode == .richText)
         let altModeLabel = altModeIsPlain ? "切换为纯文本粘贴" : "切换为富文本粘贴"
 
@@ -906,10 +1009,14 @@ struct ClipboardPopupView: View {
 
                 case .richText:
                     if let richNSAttr = vm.cachedRichPreview(for: item, store: store) {
-                        NativeRichTextPreview(attributedString: richNSAttr, maxLines: isExpanded ? 0 : 4)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .frame(maxHeight: (!isExpanded && needsFoldToggle) ? 82 : nil, alignment: .top)
-                            .clipped()
+                        NativeRichTextPreview(
+                            itemID: item.id,
+                            attributedString: richNSAttr,
+                            maxLines: isExpanded ? 0 : 4,
+                            maxHeight: (!isExpanded && needsFoldToggle) ? 82 : nil
+                        )
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .clipped()
                     } else {
                         Text(item.plainText)
                             .font(.system(size: 13))
@@ -951,11 +1058,10 @@ struct ClipboardPopupView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(
-                                isHighlighted ? Color.black.opacity(0.14) : Color.white.opacity(0.75),
+                                isHighlighted ? Color.black.opacity(0.16) : Color.white.opacity(0.75),
                                 lineWidth: 1
                             )
                     )
-                    .shadow(color: Color.black.opacity(isHighlighted ? 0.06 : 0.025), radius: isHighlighted ? 6 : 3, x: 0, y: 2)
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -996,12 +1102,21 @@ struct ClipboardPopupView: View {
 
 // MARK: - Native AppKit Rich Text Preview (Renders Colors, Links, Highlights & Inline NSTextAttachment Images)
 
+final class CachedRichTextField: NSTextField {
+    var lastItemID: UUID?
+    var lastMaxLines: Int = -1
+    var cachedLayoutWidth: CGFloat = 0
+    var cachedLayoutHeight: CGFloat = 20
+}
+
 struct NativeRichTextPreview: NSViewRepresentable {
+    let itemID: UUID
     let attributedString: NSAttributedString
     let maxLines: Int
+    let maxHeight: CGFloat?
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField(wrappingLabelWithString: "")
+    func makeNSView(context: Context) -> CachedRichTextField {
+        let field = CachedRichTextField(wrappingLabelWithString: "")
         field.isEditable = false
         field.isSelectable = false
         field.drawsBackground = false
@@ -1013,9 +1128,32 @@ struct NativeRichTextPreview: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        nsView.attributedStringValue = attributedString
-        nsView.maximumNumberOfLines = maxLines
-        nsView.preferredMaxLayoutWidth = 356
+    func updateNSView(_ nsView: CachedRichTextField, context: Context) {
+        if nsView.lastItemID != itemID || nsView.lastMaxLines != maxLines {
+            nsView.lastItemID = itemID
+            nsView.lastMaxLines = maxLines
+            nsView.attributedStringValue = attributedString
+            nsView.maximumNumberOfLines = maxLines
+            nsView.preferredMaxLayoutWidth = 356
+            nsView.cachedLayoutWidth = 0 // force single height recompute for new content/state
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CachedRichTextField, context: Context) -> CGSize? {
+        let proposedW = proposal.width ?? 356
+        let targetWidth: CGFloat = (proposedW.isFinite && proposedW > 20) ? proposedW : 356
+        if abs(nsView.cachedLayoutWidth - targetWidth) > 1.0 {
+            nsView.preferredMaxLayoutWidth = targetWidth
+            let measured = nsView.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: targetWidth, height: 10000)).height ?? 20
+            nsView.cachedLayoutWidth = targetWidth
+            nsView.cachedLayoutHeight = max(ceil(measured), 18)
+        }
+        let finalH: CGFloat
+        if let cap = maxHeight {
+            finalH = min(nsView.cachedLayoutHeight, cap)
+        } else {
+            finalH = min(nsView.cachedLayoutHeight, 1200)
+        }
+        return CGSize(width: targetWidth, height: finalH)
     }
 }

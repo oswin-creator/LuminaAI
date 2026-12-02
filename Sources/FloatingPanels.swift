@@ -1209,6 +1209,8 @@ struct MarkdownMessageView: View {
 
 final class LuminaSelectableTextView: NSTextView {
     var lastRenderedSignature: String = ""
+    var cachedLayoutWidth: CGFloat = 0
+    var cachedLayoutHeight: CGFloat = 20
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
@@ -1282,6 +1284,7 @@ struct SelectableRichTextView: NSViewRepresentable {
         if nsView.lastRenderedSignature != signature {
             nsView.textStorage?.setAttributedString(attributedText)
             nsView.lastRenderedSignature = signature
+            nsView.cachedLayoutWidth = 0
             nsView.invalidateIntrinsicContentSize()
         }
     }
@@ -1289,6 +1292,9 @@ struct SelectableRichTextView: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: LuminaSelectableTextView, context: Context) -> CGSize? {
         let proposedW = proposal.width ?? 420
         let targetWidth: CGFloat = (proposedW.isFinite && proposedW > 20) ? proposedW : 420
+        if abs(nsView.cachedLayoutWidth - targetWidth) <= 0.5 && nsView.cachedLayoutHeight > 0 {
+            return CGSize(width: targetWidth, height: nsView.cachedLayoutHeight)
+        }
         guard let container = nsView.textContainer, let layoutManager = nsView.layoutManager else {
             return CGSize(width: targetWidth, height: 22)
         }
@@ -1297,7 +1303,10 @@ struct SelectableRichTextView: NSViewRepresentable {
         }
         layoutManager.ensureLayout(for: container)
         let used = layoutManager.usedRect(for: container)
-        return CGSize(width: targetWidth, height: max(ceil(used.height) + 2, 18))
+        let h = max(ceil(used.height) + 2, 18)
+        nsView.cachedLayoutWidth = targetWidth
+        nsView.cachedLayoutHeight = h
+        return CGSize(width: targetWidth, height: h)
     }
 }
 
