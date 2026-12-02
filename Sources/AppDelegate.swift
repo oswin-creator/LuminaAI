@@ -113,8 +113,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         ClipboardHistoryStore.shared.startMonitoring()
 
-        TextSelectionMonitor.shared.onTextSelected = { selectedText, mouseLocation in
-            FloatingPanelController.shared.showSelectionCapsule(for: selectedText, near: mouseLocation)
+        TextSelectionMonitor.shared.onTextSelected = { selectedText, mouseLocation, isInApp in
+            FloatingPanelController.shared.showSelectionCapsule(
+                for: selectedText,
+                near: mouseLocation,
+                isInAppSelection: isInApp
+            )
         }
         TextSelectionMonitor.shared.onDismissRequested = {
             FloatingPanelController.shared.dismissSelectionCapsule()

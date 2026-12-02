@@ -245,7 +245,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func showSelectionCapsule(for text: String, near mousePoint: NSPoint) {
+    func showSelectionCapsule(for text: String, near mousePoint: NSPoint, isInAppSelection: Bool = false) {
         dismissSelectionCapsule()
 
         let actions = SettingsStore.shared.enabledCapsuleActions
@@ -253,8 +253,14 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             self?.dismissSelectionCapsule()
 
             if item == .copy {
-                TextSelectionMonitor.shared.performSmartCopy(fallbackText: text) { usedForceCopy in
-                    ToastHUD.shared.show(usedForceCopy ? "已强力复制文字到剪贴板" : "已复制文字到剪贴板")
+                if isInAppSelection {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    ToastHUD.shared.show("已复制文字到剪贴板")
+                } else {
+                    TextSelectionMonitor.shared.performSmartCopy(fallbackText: text) { usedForceCopy in
+                        ToastHUD.shared.show(usedForceCopy ? "已强力复制文字到剪贴板" : "已复制文字到剪贴板")
+                    }
                 }
                 return
             }
@@ -296,9 +302,10 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
         var x = mousePoint.x - width / 2
         x = max(bounds.minX + 6, min(x, bounds.maxX - width - 6))
-        var y = mousePoint.y + 8
+        // SelectionCapsuleView has 14pt transparent shadow margin; offset tightly right above selected text for in-app selections
+        var y = isInAppSelection ? (mousePoint.y - 4) : (mousePoint.y + 8)
         if y + height > bounds.maxY - 6 {
-            y = mousePoint.y - height - 8
+            y = mousePoint.y - height - (isInAppSelection ? 6 : 8)
         }
 
         let panel = NSPanel(
@@ -814,11 +821,15 @@ struct ReplyFloatingView: View {
                                             .buttonStyle(.plain)
 
                                             if vm.showThinkingExpanded {
-                                                Text(msg.reasoningText)
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundColor(Color(white: 0.44))
-                                                    .lineSpacing(3)
-                                                    .textSelection(.enabled)
+                                                SelectableRichTextView(
+                                                    attributedText: MarkdownAttributedBuilder.plain(
+                                                        msg.reasoningText,
+                                                        font: .systemFont(ofSize: 11.5),
+                                                        color: NSColor(white: 0.44, alpha: 1.0),
+                                                        lineSpacing: 3
+                                                    ),
+                                                    signature: "think-\(msg.reasoningText.count)-\(msg.reasoningText.hashValue)"
+                                                )
                                             }
                                         }
                                         .padding(9)
@@ -1097,10 +1108,16 @@ struct MarkdownMessageView: View {
                             .buttonStyle(.plain)
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(Color(red: 0.14, green: 0.15, blue: 0.18))
-                                .textSelection(.enabled)
+                            SelectableRichTextView(
+                                attributedText: MarkdownAttributedBuilder.plain(
+                                    code,
+                                    font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+                                    color: NSColor(calibratedRed: 0.14, green: 0.15, blue: 0.18, alpha: 1.0),
+                                    lineSpacing: 3
+                                ),
+                                signature: "code-\(code.count)-\(code.hashValue)"
+                            )
+                            .frame(minWidth: 260, alignment: .leading)
                         }
                     }
                     .padding(10)
@@ -1159,41 +1176,14 @@ struct MarkdownMessageView: View {
                     .padding(.vertical, 2)
 
                 case .text(_, let content):
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(Array(content.components(separatedBy: "\n").enumerated()), id: \.offset) { _, rawLine in
-                            renderRichLine(rawLine)
-                        }
-                    }
+                    SelectableRichTextView(
+                        attributedText: MarkdownAttributedBuilder.markdownBlock(content),
+                        signature: "md-\(content.count)-\(content.hashValue)"
+                    )
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func renderRichLine(_ line: String) -> some View {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty {
-            Spacer().frame(height: 3)
-        } else if trimmed.hasPrefix("### ") {
-            inlineMarkdownText(String(trimmed.dropFirst(4)), size: 14, weight: .semibold)
-                .padding(.top, 2)
-        } else if trimmed.hasPrefix("## ") {
-            inlineMarkdownText(String(trimmed.dropFirst(3)), size: 15, weight: .bold)
-                .padding(.top, 3)
-        } else if trimmed.hasPrefix("# ") {
-            inlineMarkdownText(String(trimmed.dropFirst(2)), size: 16, weight: .bold)
-                .padding(.top, 4)
-        } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-            HStack(alignment: .top, spacing: 6) {
-                Text("•")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundColor(Color(red: 0.25, green: 0.26, blue: 0.28))
-                inlineMarkdownText(String(trimmed.dropFirst(2)), size: 13.5, weight: .regular)
-            }
-        } else {
-            inlineMarkdownText(line, size: 13.5, weight: .regular)
-        }
     }
 
     private func inlineMarkdownText(_ raw: String, size: CGFloat, weight: Font.Weight) -> some View {
@@ -1212,5 +1202,269 @@ struct MarkdownMessageView: View {
             .foregroundColor(Color(red: 0.12, green: 0.13, blue: 0.14))
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Native AppKit Selectable Rich Text (First-Drag Selection + Instant Above-Text Capsule)
+
+final class LuminaSelectableTextView: NSTextView {
+    var lastRenderedSignature: String = ""
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override var acceptsFirstResponder: Bool {
+        true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // Make our non-activating panel key right away so native blue selection works on the very first drag
+        if let win = self.window, !win.isKeyWindow {
+            win.makeKey()
+        }
+        TextSelectionMonitor.shared.dismissCapsuleFromInAppInteraction()
+
+        // Native AppKit tracking loop: handles drag-select, double-click, triple-click, and returns right at mouseUp
+        super.mouseDown(with: event)
+
+        guard SettingsStore.shared.enableTextSelectionPopup else { return }
+        let range = self.selectedRange()
+        guard range.length > 0 else { return }
+
+        let nsStr = self.string as NSString
+        guard range.location + range.length <= nsStr.length else { return }
+        let selected = nsStr.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selected.isEmpty else { return }
+
+        // Anchor directly above the selected text in screen coordinates
+        let mouseLoc = NSEvent.mouseLocation
+        var anchor = mouseLoc
+        let selRect = self.firstRect(forCharacterRange: range, actualRange: nil)
+        if selRect.width > 0 || selRect.height > 0 {
+            let clampedX = min(max(mouseLoc.x, selRect.minX), selRect.maxX)
+            anchor = NSPoint(x: clampedX, y: selRect.maxY + 2)
+        }
+        TextSelectionMonitor.shared.triggerInAppSelection(text: selected, at: anchor)
+    }
+}
+
+struct SelectableRichTextView: NSViewRepresentable {
+    let attributedText: NSAttributedString
+    let signature: String
+
+    func makeNSView(context: Context) -> LuminaSelectableTextView {
+        let tv = LuminaSelectableTextView(frame: .zero)
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.isRichText = true
+        tv.importsGraphics = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = true
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: 420, height: CGFloat.greatestFiniteMagnitude)
+        tv.selectedTextAttributes = [
+            .backgroundColor: NSColor.selectedTextBackgroundColor,
+            .foregroundColor: NSColor.selectedTextColor
+        ]
+        tv.textStorage?.setAttributedString(attributedText)
+        tv.lastRenderedSignature = signature
+        return tv
+    }
+
+    func updateNSView(_ nsView: LuminaSelectableTextView, context: Context) {
+        if nsView.lastRenderedSignature != signature {
+            nsView.textStorage?.setAttributedString(attributedText)
+            nsView.lastRenderedSignature = signature
+            nsView.invalidateIntrinsicContentSize()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LuminaSelectableTextView, context: Context) -> CGSize? {
+        let proposedW = proposal.width ?? 420
+        let targetWidth: CGFloat = (proposedW.isFinite && proposedW > 20) ? proposedW : 420
+        guard let container = nsView.textContainer, let layoutManager = nsView.layoutManager else {
+            return CGSize(width: targetWidth, height: 22)
+        }
+        if abs(container.containerSize.width - targetWidth) > 0.5 {
+            container.containerSize = NSSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+        }
+        layoutManager.ensureLayout(for: container)
+        let used = layoutManager.usedRect(for: container)
+        return CGSize(width: targetWidth, height: max(ceil(used.height) + 2, 18))
+    }
+}
+
+enum MarkdownAttributedBuilder {
+    static let defaultTextColor = NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.14, alpha: 1.0)
+    static let bulletColor = NSColor(calibratedRed: 0.25, green: 0.26, blue: 0.28, alpha: 1.0)
+    static let inlineCodeBg = NSColor(white: 0.0, alpha: 0.055)
+
+    static func plain(_ text: String, font: NSFont, color: NSColor, lineSpacing: CGFloat) -> NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = lineSpacing
+        para.lineBreakMode = .byWordWrapping
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: para
+            ]
+        )
+    }
+
+    static func markdownBlock(_ content: String) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let lines = content.components(separatedBy: "\n")
+
+        for (index, rawLine) in lines.enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(string: "\n"))
+            }
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                let emptyPara = NSMutableParagraphStyle()
+                emptyPara.maximumLineHeight = 8
+                result.append(NSAttributedString(string: "", attributes: [.paragraphStyle: emptyPara]))
+            } else if trimmed.hasPrefix("### ") {
+                result.append(inlineMarkdownNS(
+                    String(trimmed.dropFirst(4)),
+                    size: 14,
+                    weight: .semibold,
+                    paragraphSpacingBefore: index == 0 ? 0 : 6,
+                    paragraphSpacingAfter: 2
+                ))
+            } else if trimmed.hasPrefix("## ") {
+                result.append(inlineMarkdownNS(
+                    String(trimmed.dropFirst(3)),
+                    size: 15,
+                    weight: .bold,
+                    paragraphSpacingBefore: index == 0 ? 0 : 8,
+                    paragraphSpacingAfter: 3
+                ))
+            } else if trimmed.hasPrefix("# ") {
+                result.append(inlineMarkdownNS(
+                    String(trimmed.dropFirst(2)),
+                    size: 16,
+                    weight: .bold,
+                    paragraphSpacingBefore: index == 0 ? 0 : 10,
+                    paragraphSpacingAfter: 4
+                ))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                let para = NSMutableParagraphStyle()
+                para.lineSpacing = 4
+                para.paragraphSpacing = 3
+                para.firstLineHeadIndent = 0
+                para.headIndent = 14
+                para.lineBreakMode = .byWordWrapping
+                result.append(NSAttributedString(
+                    string: "• ",
+                    attributes: [
+                        .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
+                        .foregroundColor: bulletColor,
+                        .paragraphStyle: para
+                    ]
+                ))
+                result.append(inlineMarkdownNS(
+                    String(trimmed.dropFirst(2)),
+                    size: 13.5,
+                    weight: .regular,
+                    customParagraph: para
+                ))
+            } else {
+                result.append(inlineMarkdownNS(
+                    rawLine,
+                    size: 13.5,
+                    weight: .regular,
+                    paragraphSpacingAfter: 3
+                ))
+            }
+        }
+        return result
+    }
+
+    private static func inlineMarkdownNS(
+        _ raw: String,
+        size: CGFloat,
+        weight: NSFont.Weight,
+        paragraphSpacingBefore: CGFloat = 0,
+        paragraphSpacingAfter: CGFloat = 0,
+        customParagraph: NSParagraphStyle? = nil
+    ) -> NSAttributedString {
+        let para: NSParagraphStyle
+        if let custom = customParagraph {
+            para = custom
+        } else {
+            let p = NSMutableParagraphStyle()
+            p.lineSpacing = 4
+            p.paragraphSpacingBefore = paragraphSpacingBefore
+            p.paragraphSpacing = paragraphSpacingAfter
+            p.lineBreakMode = .byWordWrapping
+            para = p
+        }
+
+        guard let parsed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else {
+            return NSAttributedString(
+                string: raw,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: size, weight: weight),
+                    .foregroundColor: defaultTextColor,
+                    .paragraphStyle: para
+                ]
+            )
+        }
+
+        let out = NSMutableAttributedString()
+        for run in parsed.runs {
+            let chunk = String(parsed[run.range].characters)
+            let intent = run.inlinePresentationIntent ?? []
+
+            var font = NSFont.systemFont(ofSize: size, weight: weight)
+            var bgColor: NSColor? = nil
+            var fgColor = defaultTextColor
+
+            if intent.contains(.code) {
+                font = NSFont.monospacedSystemFont(ofSize: max(size - 1, 11), weight: .regular)
+                bgColor = inlineCodeBg
+            } else {
+                var effectiveWeight = weight
+                if intent.contains(.stronglyEmphasized) {
+                    effectiveWeight = .bold
+                }
+                font = NSFont.systemFont(ofSize: size, weight: effectiveWeight)
+                if intent.contains(.emphasized) {
+                    font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                }
+            }
+
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: fgColor,
+                .paragraphStyle: para
+            ]
+            if let bg = bgColor {
+                attrs[.backgroundColor] = bg
+            }
+            if intent.contains(.strikethrough) {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let link = run.link {
+                attrs[.link] = link
+                fgColor = NSColor.linkColor
+                attrs[.foregroundColor] = fgColor
+            }
+            out.append(NSAttributedString(string: chunk, attributes: attrs))
+        }
+        return out
     }
 }

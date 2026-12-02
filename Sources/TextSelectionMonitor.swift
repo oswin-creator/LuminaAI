@@ -8,10 +8,10 @@ final class TextSelectionMonitor {
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var mouseDownLocation: NSPoint?
-    private var localMouseDownLocation: NSPoint?
     private var lastTriggerTime: Date = .distantPast
 
-    var onTextSelected: ((String, NSPoint) -> Void)?
+    /// (selectedText, screenAnchorPoint, isInAppSelection)
+    var onTextSelected: ((String, NSPoint, Bool) -> Void)?
     var onDismissRequested: (() -> Void)?
 
     private init() {}
@@ -23,9 +23,13 @@ final class TextSelectionMonitor {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handleGlobalMouseEvent(event)
         }
-        // Listen to local leftMouseDown + leftMouseUp so selecting text INSIDE LuminaReplyPanel can also summon the capsule!
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-            self?.handleLocalMouseEvent(event)
+        // Dismiss selection capsule on clicks inside our own windows (except the capsule itself).
+        // In-popup text selection is triggered directly by LuminaSelectableTextView right after mouseUp!
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            if let winID = event.window?.identifier?.rawValue, winID == "LuminaSelectionCapsule" {
+                return event
+            }
+            self?.onDismissRequested?()
             return event
         }
         AppLogger.shared.info("TextSelectionMonitor started (low-power mode)")
@@ -42,86 +46,17 @@ final class TextSelectionMonitor {
         }
     }
 
-    private func handleLocalMouseEvent(_ event: NSEvent) {
-        guard let win = event.window else { return }
-        let winID = win.identifier?.rawValue ?? ""
-
-        // Clicking inside the capsule itself should never dismiss it
-        if winID == "LuminaSelectionCapsule" { return }
-
-        if event.type == .leftMouseDown {
-            onDismissRequested?()
-            if winID == "LuminaReplyPanel" {
-                localMouseDownLocation = NSEvent.mouseLocation
-            } else {
-                localMouseDownLocation = nil
-            }
-            return
-        }
-
-        if event.type == .leftMouseUp && winID == "LuminaReplyPanel" {
-            guard SettingsStore.shared.enableTextSelectionPopup else {
-                localMouseDownLocation = nil
-                return
-            }
-            let mouseLoc = NSEvent.mouseLocation
-            let dragDist: CGFloat
-            if let start = localMouseDownLocation {
-                dragDist = hypot(mouseLoc.x - start.x, mouseLoc.y - start.y)
-            } else {
-                dragDist = 0
-            }
-            localMouseDownLocation = nil
-            let shouldCheck = (dragDist > 8) || (event.clickCount >= 2)
-            guard shouldCheck, Date().timeIntervalSince(lastTriggerTime) > 0.25 else { return }
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self, weak win] in
-                guard let self = self, let targetWin = win else { return }
-                if let text = self.extractSelectedTextInOwnWindow(targetWin)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !text.isEmpty {
-                    self.lastTriggerTime = Date()
-                    self.onTextSelected?(text, mouseLoc)
-                }
-            }
-        }
+    func dismissCapsuleFromInAppInteraction() {
+        onDismissRequested?()
     }
 
-    /// Reads selected text directly from our own LuminaReplyPanel responder chain (works even when LuminaAI is NOT the active app!)
-    private func extractSelectedTextInOwnWindow(_ window: NSWindow) -> String? {
-        // 1. Direct NSTextView read (0ms, zero pasteboard touch)
-        if let tv = window.firstResponder as? NSTextView {
-            let range = tv.selectedRange()
-            if range.length > 0 {
-                return (tv.string as NSString).substring(with: range)
-            }
-        }
-
-        // 2. In-process responder copy: routes directly to SwiftUI's selectable Text responder inside this window
-        ClipboardHistoryStore.shared.suppressTemporarily(for: 0.5)
-        let pb = NSPasteboard.general
-        let beforeCount = pb.changeCount
-        let prevString = pb.string(forType: .string)
-
-        var handled = false
-        if let responder = window.firstResponder {
-            handled = responder.tryToPerform(#selector(NSText.copy(_:)), with: nil)
-        }
-        if !handled {
-            handled = NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
-        }
-
-        let afterCount = pb.changeCount
-        guard afterCount != beforeCount else {
-            ClipboardHistoryStore.shared.syncChangeCount()
-            return nil
-        }
-        let copied = pb.string(forType: .string)
-        if let prev = prevString {
-            pb.clearContents()
-            pb.setString(prev, forType: .string)
-        }
-        ClipboardHistoryStore.shared.syncChangeCount()
-        return copied
+    /// Called directly by LuminaSelectableTextView immediately after native AppKit drag/double-click selection finishes.
+    func triggerInAppSelection(text: String, at screenPoint: NSPoint) {
+        guard SettingsStore.shared.enableTextSelectionPopup else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lastTriggerTime = Date()
+        onTextSelected?(trimmed, screenPoint, true)
     }
 
     private func handleGlobalMouseEvent(_ event: NSEvent) {
@@ -184,14 +119,14 @@ final class TextSelectionMonitor {
                 guard let self = self else { return }
                 if let text = copiedText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                     self.lastTriggerTime = Date()
-                    self.onTextSelected?(text, screenPoint)
+                    self.onTextSelected?(text, screenPoint, false)
                     return
                 }
                 // Fallback to Accessibility if Cmd+C yielded nothing
                 if let axText = self.readSelectedTextViaAccessibility()?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !axText.isEmpty {
                     self.lastTriggerTime = Date()
-                    self.onTextSelected?(axText, screenPoint)
+                    self.onTextSelected?(axText, screenPoint, false)
                 }
             }
             return
@@ -200,7 +135,7 @@ final class TextSelectionMonitor {
         if let axText = readSelectedTextViaAccessibility(),
            !axText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lastTriggerTime = Date()
-            onTextSelected?(axText.trimmingCharacters(in: .whitespacesAndNewlines), screenPoint)
+            onTextSelected?(axText.trimmingCharacters(in: .whitespacesAndNewlines), screenPoint, false)
             return
         }
 
@@ -210,7 +145,7 @@ final class TextSelectionMonitor {
                       let text = text?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !text.isEmpty else { return }
                 self.lastTriggerTime = Date()
-                self.onTextSelected?(text, screenPoint)
+                self.onTextSelected?(text, screenPoint, false)
             }
         }
     }
