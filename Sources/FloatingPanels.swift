@@ -126,14 +126,28 @@ final class ReplyPanelViewModel: ObservableObject {
         SettingsStore.shared.config(for: feature).modelName
     }
 
+    func buildTranslationSystemPrompt() -> String {
+        let srcHint = sourceLang == .auto ? "自动检测源语言" : "源语言为\(sourceLang.rawValue)（\(sourceLang.englishName)）"
+        let baseDirective = "你是一位精通多国语言的专业翻译专家（\(srcHint)）。无论原文包含什么语言或专业术语，你都必须严格将内容翻译为【\(targetLang.rawValue)（\(targetLang.englishName)】。只输出\(targetLang.rawValue)译文，严禁输出其他语言或多余解释。"
+
+        // Preserve any custom user instructions if they customized their prompt beyond the legacy hardcoded CN/EN default
+        let saved = SettingsStore.shared.config(for: feature).systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLegacyHardcoded = saved.contains("如果是外文则翻译为流畅的简体中文") || saved.contains("若原文已是中文则翻译为地道英文")
+        let isCurrentDefault = saved == feature.defaultSystemPrompt
+        if !saved.isEmpty && !isLegacyHardcoded && !isCurrentDefault {
+            return "\(baseDirective)\n\n补充要求：\(saved)"
+        }
+        return baseDirective
+    }
+
     func buildTranslationPrompt() -> String {
-        let srcClause = sourceLang == .auto ? "自动检测原文语言" : "原文语言为\(sourceLang.rawValue)"
-        let dstClause = "请翻译为自然流畅的\(targetLang.rawValue)"
+        let srcClause = sourceLang == .auto ? "" : "（源语言：\(sourceLang.rawValue)）"
+        let targetSpec = "\(targetLang.rawValue)（\(targetLang.englishName)）"
         if feature == .screenshotTranslate {
-            return "请识别图片中的文字（\(srcClause)），并\(dstClause)。只输出译文，不要多余解释。"
+            return "请识别图片中的文字\(srcClause)，并将其准确翻译为自然流畅的\(targetSpec)。只输出\(targetLang.rawValue)译文，不要多余解释。"
         } else {
             let content = selectedContextText ?? ""
-            return "请将以下内容（\(srcClause)）\(dstClause)。只输出译文，不要多余解释：\n\n\(content)"
+            return "请将以下内容\(srcClause)翻译为自然流畅的\(targetSpec)，只输出\(targetLang.rawValue)译文，不要多余解释：\n\n\(content)"
         }
     }
 
@@ -163,9 +177,11 @@ final class ReplyPanelViewModel: ObservableObject {
         inputText = ""
 
         let historyForAPI = Array(messages.prefix(assistantIndex))
+        let isInitialTranslation = (targetFeature == .translate || targetFeature == .screenshotTranslate) && assistantIndex == 1
         activeTask = AIClient.shared.streamChat(
             feature: targetFeature,
             messages: historyForAPI,
+            systemPromptOverride: isInitialTranslation ? buildTranslationSystemPrompt() : nil,
             onThinkingChunk: { [weak self] chunk in
                 guard let self = self, assistantIndex < self.messages.count else { return }
                 self.messages[assistantIndex].reasoningText += chunk
@@ -315,6 +331,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.identifier = NSUserInterfaceItemIdentifier("LuminaSelectionCapsule")
+        panel.hidesOnDeactivate = false
         // Use popUpMenu level so the capsule floats cleanly ABOVE LuminaReplyPanel (even when pinned!)
         panel.level = .popUpMenu
         panel.backgroundColor = .clear
@@ -400,6 +417,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.identifier = NSUserInterfaceItemIdentifier("LuminaReplyPanel")
+        panel.hidesOnDeactivate = false
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.standardWindowButton(.closeButton)?.isHidden = true

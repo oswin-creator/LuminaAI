@@ -64,7 +64,7 @@ enum FeatureKind: String, CaseIterable, Codable, Identifiable {
     var defaultSystemPrompt: String {
         switch self {
         case .translate:
-            return "你是一位精通中英文的专业翻译助手。请将用户选中的内容自然、准确地翻译：如果是外文则翻译为流畅的简体中文，如果是中文则翻译为地道的英文。只输出译文，不要多余寒暄。"
+            return "你是一位精通多国语言的专业翻译专家。请严格按照用户指定的目标语言进行自然、准确、地道的翻译，保留原文格式与专业术语。只输出译文，不要多余解释或寒暄。"
         case .explain:
             return "你是一位清晰易懂的知识讲解专家。请用简明扼要的中文解释用户选中的概念、术语或代码片段，必要时给出简短示例。"
         case .summarize:
@@ -74,7 +74,7 @@ enum FeatureKind: String, CaseIterable, Codable, Identifiable {
         case .screenshotOCR:
             return "请准确提取图片中的所有文字内容，保持原有排版和段落结构，不要添加额外解释。"
         case .screenshotTranslate:
-            return "请识别图片中的文字并将其准确翻译为自然流畅的简体中文（若原文已是中文则翻译为地道英文）。只输出清晰的译文。"
+            return "请识别图片中的文字，并严格按照用户指定的目标语言将其准确翻译为自然流畅的译文。只输出清晰的译文，不要多余解释。"
         case .screenshotAsk:
             return "你是一位多模态视觉 AI 助手。请结合用户提供的截图内容，准确、详细且有条理地回答用户的问题。"
         }
@@ -481,6 +481,19 @@ enum TranslateLanguage: String, CaseIterable, Codable, Identifiable {
     case spanish = "西班牙文"
 
     var id: String { rawValue }
+
+    var englishName: String {
+        switch self {
+        case .auto: return "Auto-detect"
+        case .chinese: return "Simplified Chinese"
+        case .english: return "English"
+        case .japanese: return "Japanese"
+        case .korean: return "Korean"
+        case .french: return "French"
+        case .german: return "German"
+        case .spanish: return "Spanish"
+        }
+    }
 
     static var sourceOptions: [TranslateLanguage] {
         allCases

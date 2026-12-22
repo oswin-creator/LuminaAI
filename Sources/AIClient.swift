@@ -38,6 +38,7 @@ final class AIClient {
     func streamChat(
         feature: FeatureKind,
         messages: [ChatMessage],
+        systemPromptOverride: String? = nil,
         onThinkingChunk: ((String) -> Void)? = nil,
         onChunk: @escaping (String) -> Void,
         onComplete: @escaping (Result<(inputTokens: Int, outputTokens: Int), Error>) -> Void
@@ -66,7 +67,8 @@ final class AIClient {
             }
 
             var apiMessages: [[String: Any]] = []
-            let sysPrompt = config.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawSysPrompt = systemPromptOverride ?? config.systemPrompt
+            let sysPrompt = rawSysPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !sysPrompt.isEmpty {
                 apiMessages.append(["role": "system", "content": sysPrompt])
             }

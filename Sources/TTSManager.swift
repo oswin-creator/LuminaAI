@@ -414,6 +414,7 @@ final class TTSCapsuleController {
                 defer: false
             )
             p.identifier = NSUserInterfaceItemIdentifier("LuminaTTSCapsule")
+            p.hidesOnDeactivate = false
             p.level = .statusBar
             p.backgroundColor = .clear
             p.isOpaque = false

@@ -636,11 +636,16 @@ final class ClipboardPanelController {
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var lastToggleTime: Date = .distantPast
 
     private init() {}
 
     func toggle() {
-        if panel != nil {
+        let now = Date()
+        guard now.timeIntervalSince(lastToggleTime) > 0.18 else { return }
+        lastToggleTime = now
+
+        if let p = panel, p.isVisible && p.alphaValue > 0.05 {
             dismiss()
         } else {
             show()
@@ -680,7 +685,9 @@ final class ClipboardPanelController {
             defer: false
         )
         p.identifier = NSUserInterfaceItemIdentifier("LuminaClipboardPanel")
-        p.level = .floating
+        p.hidesOnDeactivate = false
+        p.isFloatingPanel = true
+        p.level = .statusBar
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = false // Clean SwiftUI shadow inside transparent outer padding
@@ -715,8 +722,10 @@ final class ClipboardPanelController {
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = hosting
         p.alphaValue = 0
-        // Do NOT call NSApp.activate so foreground app keeps focus & main dashboard never pops up
-        p.makeKeyAndOrderFront(nil)
+        // Do NOT call NSApp.activate so foreground app keeps focus & main dashboard never pops up,
+        // and use orderFrontRegardless() so macOS never silently ignores the first hotkey press!
+        p.orderFrontRegardless()
+        p.makeKey()
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
